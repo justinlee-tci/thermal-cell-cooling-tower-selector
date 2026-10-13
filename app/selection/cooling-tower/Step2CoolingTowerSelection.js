@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useSelection } from "./SelectionContext";
 import { supabase } from "../../lib/supabaseClient";
 import { calculateCoolingCapacity, calculateFlowRate } from '@/formula/coolingTowerCalculations';
+import { designConditionRT, dominantFlowType } from '@/formula/designCondition';
 import {
   displayFlowRate,
   displayTemperature,
@@ -248,6 +249,21 @@ export default function Step2CoolingTowerSelection() {
 
   const selectedModelDetails = getSelectedModelDetails();
 
+  // Design Condition RT depends on the tower only through its flow type, so it
+  // can be shown before a model is picked. Prefer the selected model's type,
+  // then the type filter if the user narrowed it, then whatever the catalogue
+  // mostly is. selectionData holds canonical metric by this step.
+  const designFlowType =
+    selectedModelDetails?.type ||
+    (selectedType !== "All" ? selectedType : dominantFlowType(coolingTowerModels.map(m => m.type)));
+
+  const designRT = designConditionRT({
+    hotWaterTempC: selectionData.hotWaterTemp,
+    coldWaterTempC: selectionData.coldWaterTemp,
+    wetBulbTempC: selectionData.wetBulbTemp,
+    waterFlowRateM3h: selectionData.waterFlowRate,
+  }, designFlowType);
+
   // Render a model card for mobile view
   const renderModelCard = (model) => {
     const isSelected = selectionData.selectedModel === model.model_name;
@@ -412,17 +428,16 @@ export default function Step2CoolingTowerSelection() {
               <span className="text-gray-700">Dry Bulb Temp:</span>
               <span className="font-medium text-gray-700">{displayTemperature(selectionData.dryBulbTemp, tempUnit)} {tempUnit}</span>
             </div>
-            {selectedModelDetails && (
+            {designRT !== null && (
               <div className="flex justify-between">
-                <span className="text-gray-700">Design Condition RT:</span>
+                <span className="text-gray-700">
+                  Design Condition RT:
+                  {!selectedModelDetails && (
+                    <span className="text-xs text-gray-500 ml-1">({designFlowType})</span>
+                  )}
+                </span>
                 <span className="font-medium text-gray-700">
-                  {calculateCoolingCapacity(
-                    Number(selectionData.hotWaterTemp),
-                    Number(selectionData.coldWaterTemp),
-                    Number(selectionData.wetBulbTemp),
-                    Number(selectionData.waterFlowRate),
-                    String(selectedModelDetails.type).toUpperCase()
-                  ).toFixed(2)} RT
+                  {designRT.toFixed(2)} RT
                 </span>
               </div>
             )}

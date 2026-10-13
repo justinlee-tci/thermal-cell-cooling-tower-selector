@@ -5,11 +5,15 @@ import { useFloating, arrow, shift, offset, FloatingPortal } from '@floating-ui/
 import {
   convertFlowRate,
   convertTemperature,
+  convertTemperatureDelta,
+  displayTemperatureDelta,
   elevationToPressure,
   pressureToElevation,
   DEFAULT_FLOW_RATE_UNIT,
   DEFAULT_TEMPERATURE_UNIT,
 } from "@/lib/units";
+import { supabase } from "@/lib/supabaseClient";
+import { designConditionRT, dominantFlowType } from "@/formula/designCondition";
 
 // Update parameter ranges with general cooling tower application limits
 const parameterRanges = {
@@ -188,6 +192,10 @@ export default function Step1ProjectDetails() {
   const setFlowRateUnit = (unit) => updateSelectionData({ flowRateUnit: unit });
   const setTemperatureUnit = (unit) => updateSelectionData({ temperatureUnit: unit });
   const [pressureInputMode, setPressureInputMode] = useState("pressure"); // "pressure" or "elevation"
+  // Flow types present in the catalogue. Design Condition RT depends on the
+  // tower only through this, and crossflow vs counterflow differ by ~86%, so it
+  // is read from the data rather than assumed.
+  const [catalogueTypes, setCatalogueTypes] = useState([]);
 
   // Add useEffect to set default atmospheric pressure on component mount
   useEffect(() => {
@@ -209,6 +217,17 @@ export default function Step1ProjectDetails() {
   // so on the way back the context holds metric while the inputs are labelled with
   // the user's chosen units. Convert once per mount so the fields match their
   // labels. No-op on a first visit, where the units are still the metric defaults.
+  // One lightweight read so the RT estimate below reflects the real catalogue.
+  // Failure is non-fatal: dominantFlowType falls back to Crossflow.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase.from("cooling_tower_models").select("type");
+      if (!cancelled && !error && data) setCatalogueTypes(data.map(r => r.type));
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
   const hydratedForUnits = useRef(false);
   useEffect(() => {
     if (hydratedForUnits.current) return;
@@ -460,17 +479,31 @@ const validateTemperatures = (temperatures) => {
   };
 
   // Calculate and display current approach temperature for user reference
-  const getCurrentApproachTemp = () => {
-    const cold = Number(selectionData.coldWaterTemp);
-    const wet = Number(selectionData.wetBulbTemp);
-    
-    if (!isNaN(cold) && !isNaN(wet)) {
-      return cold - wet;
-    }
-    return null;
+  const getCurrentApproachTempC = () => {
+    const rawCold = selectionData.coldWaterTemp;
+    const rawWet = selectionData.wetBulbTemp;
+    if (rawCold === "" || rawCold === undefined || rawCold === null) return null;
+    if (rawWet === "" || rawWet === undefined || rawWet === null) return null;
+
+    const cold = Number(convertTemperature(rawCold, temperatureUnit, "°C"));
+    const wet = Number(convertTemperature(rawWet, temperatureUnit, "°C"));
+    if (isNaN(cold) || isNaN(wet)) return null;
+    return cold - wet;
   };
 
-  const currentApproach = getCurrentApproachTemp();
+  // Held in °C so the MIN_APPROACH_TEMP comparison is valid in any unit.
+  const currentApproach = getCurrentApproachTempC();
+
+  // Design Condition RT, shown here as soon as the duty is fully specified.
+  // Step 1 holds values in the user's display units until handleNextStep
+  // normalises them, so convert to canonical metric first.
+  const designFlowType = dominantFlowType(catalogueTypes);
+  const designRT = designConditionRT({
+    hotWaterTempC: convertTemperature(selectionData.hotWaterTemp, temperatureUnit, "°C"),
+    coldWaterTempC: convertTemperature(selectionData.coldWaterTemp, temperatureUnit, "°C"),
+    wetBulbTempC: convertTemperature(selectionData.wetBulbTemp, temperatureUnit, "°C"),
+    waterFlowRateM3h: convertFlowRate(selectionData.waterFlowRate, flowRateUnit, "m³/hr"),
+  }, designFlowType);
 
   // Update project details section
   const projectDetails = [
@@ -654,14 +687,34 @@ const getTempMinMax = (key, unit) => {
                 ? 'text-red-600' 
                 : 'text-green-600'
             }`}>
-              {currentApproach.toFixed(1)}°C
+              {displayTemperatureDelta(currentApproach, temperatureUnit, 1)} {temperatureUnit}
             </span>
           </div>
           <p className="text-sm text-gray-600 mt-1">
             {currentApproach < MIN_APPROACH_TEMP 
-              ? `⚠️ Approach temperature must be => ${MIN_APPROACH_TEMP}°C for reliable cooling tower calculations`
+              ? `⚠️ Approach temperature must be => ${displayTemperatureDelta(MIN_APPROACH_TEMP, temperatureUnit, 1)} ${temperatureUnit} for reliable cooling tower calculations`
               : `✅ Approach temperature is acceptable for reliable calculations`
             }
+          </p>
+        </div>
+      )}
+
+      {/* Design Condition RT -- the cooling load this duty demands. It depends
+          on the tower only through its flow type, so it can be shown here,
+          before any model exists, and is recomputed per-model on Step 2. */}
+      {designRT !== null && (
+        <div className="mb-4 p-3 rounded-md border bg-blue-50 border-blue-200">
+          <div className="flex items-center justify-between">
+            <span className="font-medium text-gray-900">
+              Design Condition RT:
+              <span className="text-xs text-gray-500 ml-1">({designFlowType})</span>
+            </span>
+            <span className="font-bold text-blue-700">
+              {designRT.toFixed(2)} RT
+            </span>
+          </div>
+          <p className="text-sm text-gray-600 mt-1">
+            Cooling load required at these conditions. Confirmed against the selected model on the next step.
           </p>
         </div>
       )}
